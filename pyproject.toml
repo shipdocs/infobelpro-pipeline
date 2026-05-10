@@ -1,0 +1,27 @@
+[project]
+name = "infobel-pipeline"
+version = "0.1.0"
+description = "InfobelPro take-home: Belgian company matching pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "clickhouse-connect>=0.7",
+    "polars>=1.0",
+    "rapidfuzz>=3.0",
+    "duckdb>=1.0",
+    "pyarrow>=15.0",
+    "unicodedata2>=15.0",
+    "tqdm>=4.66",
+    "overturemaps>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

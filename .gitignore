@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.pyenv/
+.venv/
+*.egg-info/
+node_modules/
+.env
+.claude/stats-cache.json
+.claude/todos/
+.claude/hooks/
+.claude/skills/
+.claude/settings.json
+agent/
+.uv-cache/
+
+# Overture raw/processed data (large, re-downloadable)
+data/overture_*_raw.parquet
+data/overture_*_raw.parquet.state
+data/overture_places.parquet
+data/overture_addresses.parquet
+
+# Keep fake input for smoke tests (but not real data)
+# Real infobelpro_firms_mons.parquet should be committed when received
+

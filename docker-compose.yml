@@ -1,0 +1,30 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "9000:9000"   # Native TCP
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse-config/users.xml:/etc/clickhouse-server/users.d/allow-remote.xml
+    environment:
+      CLICKHOUSE_DB: infobel
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # Runs init.sql after ClickHouse is ready
+  init-db:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    volumes:
+      - ./sql/init.sql:/init.sql
+    entrypoint: >
+      bash -c "clickhouse-client --host clickhouse --queries-file /init.sql && echo 'Schema initialized'"
+
+volumes:
+  clickhouse-data:
