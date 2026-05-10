@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS infobel.firm_matches
     street_score        Float64 DEFAULT 0,
     postcode_match      UInt8 DEFAULT 0,
     house_number_match  UInt8 DEFAULT 0,
+    nace_boost          Float64 DEFAULT 0,
     candidate_count     UInt32 DEFAULT 0
 )
 ENGINE = MergeTree()
