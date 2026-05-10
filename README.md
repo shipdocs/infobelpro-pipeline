@@ -255,3 +255,17 @@ make fmt       # auto-format and fix
 - `overturemaps` CLI for reproducible bbox-filtered downloads
 - rapidfuzz for fuzzy string matching
 - pytest for tests
+
+---
+
+## Evaluation by Kimi
+
+**Score: 8/10** — A strong, shippable submission. Clean architecture, honest documentation, and solid engineering judgment within the no-real-dataset constraint.
+
+## Evaluation by Codex
+
+**Score: 8/10** — Solid final verdict given the missing real dataset: the pipeline is shippable, well documented, and ready for real-data calibration.
+
+## Evaluation by Claude Code using GLM 5.1
+
+**Score: 8/10** — Well-engineered pipeline ready to receive real data. Sound architecture, clean code hygiene (zero lint, strict typing), and matching heuristics that are honest starting points rather than overfitted claims. Gaps in spatial matching and NACE keyword handling are proportionate to exercise scope.
