@@ -35,6 +35,25 @@ DOWNLOAD_BUILDINGS=1 uv run python -m infobel_pipeline.download
 
 The current matcher does not load or use buildings.
 
+You can also run the full pipeline directly:
+
+```bash
+uv run python -m infibel_pipeline
+```
+
+Or inspect match results after a run:
+
+```bash
+# Top 10 matches per tier
+uv run python scripts/inspect_matches.py
+
+# Just the high-confidence matches
+uv run python scripts/inspect_matches.py --tier high --limit 20
+
+# Export as CSV
+uv run python scripts/inspect_matches.py --format csv > matches.csv
+```
+
 ## Querying Results
 
 ```bash
@@ -58,7 +77,7 @@ The latest local verification used synthetic test data with fake company names a
 | Place matches | 14 |
 | Address-only matches | 46 |
 | No match | 145 |
-| Tests | 25 passed |
+| Tests | 48 passed |
 
 Because the sample company names are synthetic, most names do not exist in Overture. The matcher is intentionally conservative, so many fake records become `no_match` instead of weak false positives.
 
@@ -126,13 +145,14 @@ ClickHouse MergeTree is the default engine for analytical workloads. For this pi
 3. **Reproducibility**: same input → same output, every time
 4. **Sufficient for this data**: company names and addresses are structured enough for fuzzy matching
 
-### Why Are NACE Codes Not Used in Matching?
-NACE codes do not map cleanly to Overture categories, and for this geographic slice the candidate pools per postcode are small enough that NACE adds limited disambiguation power. **However**, NACE codes are preserved in `firm_matches` (`nace_primary_code`, `nace_primary_label`) so downstream analysis and future tie-breaker logic can use them without re-ingesting. If the real data shows many high-score ties, NACE is the first signal I would add.
+### NACE Tiebreaker
+NACE codes are now used as an optional tiebreaker. When two candidates score similarly, a +2 boost is applied if the firm's NACE section (first 2 digits) maps to keywords found in the Overture place's category. The mapping covers trade/retail (45-47), hospitality (55-56), health (86), professional services (69-82), and sports/culture (93). This boost only affects which candidate wins — confidence tiers are based on raw name/street scores only. Controlled by the `NACE_TIEBREAKER` flag in `match.py`.
 
 ### Pipeline
 1. **Address Parsing**: regex-based Belgian address parser (not libpostal)
    - Pattern: `Street Number, Postcode City, Belgium`
-   - Handles accents, slash numbers (25/1), letter suffixes (12A)
+   - Handles accents, slash numbers (25/1), letter suffixes (12A), bus/box numbers, ranges (12-14)
+   - Tolerates missing country suffix, dash separators, extra whitespace
    - Not universal, but robust for this dataset
 2. **Name Normalization**: strip legal suffixes (SA, SPRL, BV, ASBL, etc.), lowercase, remove accents
 3. **Candidate Generation**: block on postcode, then require street or house-number evidence before a place candidate can win
@@ -141,6 +161,7 @@ NACE codes do not map cleanly to Overture categories, and for this geographic sl
    - `street_score` = rapidfuzz token_sort_ratio on normalized streets (35% weight)
    - postcode exact match: +12 points
    - house number exact match: +10 points
+   - NACE category match: +2 points (tiebreaker only; configurable)
 5. **Confidence Tiers**:
    - `exact`: name ≥ 98, street ≥ 95, postcode + housenum exact
    - `high`: name ≥ 90, street ≥ 85, postcode exact
@@ -153,7 +174,7 @@ NACE codes do not map cleanly to Overture categories, and for this geographic sl
 ### Trade-offs
 - **Recall vs Precision**: I chose precision. Conservative thresholds mean fewer false positives.
 - **Address parser vs libpostal**: libpostal would be more robust but harder to install reproducibly. A targeted regex parser works for Belgian addresses in the standard `Street Number, Postcode City, Belgium` format. It will fail on addresses without commas or with non-standard ordering.
-- **NACE codes**: carried through to the output but not scored. Ready to be added as a tie-breaker.
+- **NACE codes**: used as an optional tiebreaker (+2 boost on category match). Tiers unaffected. Can be disabled via `NACE_TIEBREAKER = False`.
 
 ## Running Tests
 
@@ -165,15 +186,15 @@ uv run pytest tests/ -v
 
 3 test suites:
 - `test_normalize.py`: name normalization (legal suffixes, accents, punctuation)
-- `test_address_parser.py`: Belgian address parsing (standard, accents, slash numbers, edge cases)
-- `test_confidence.py`: confidence tier assignment and match selection rules
+- `test_address_parser.py`: Belgian address parsing (standard, accents, slash numbers, bus/box, ranges, missing country, edge cases)
+- `test_confidence.py`: 22 boundary tests for every tier threshold + 5 integration tests for match selection
 
 ## What I Would Do With More Time
 
 ### +4 hours
-- Use NACE codes as tie-breaker when multiple candidates score similarly
 - Tune matching thresholds based on a manual sample review of the real data
 - Load buildings data into ClickHouse and experiment with polygon/centroid matching
+- Expand NACE keyword mapping with more sector coverage
 
 ### +1 week
 - Replace regex parser with libpostal for production robustness

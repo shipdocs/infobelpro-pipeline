@@ -32,7 +32,7 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                         OUTPUT LAYER                                    │
-│  SQL queries (curl / clickhouse-client)  +  summary.py report           │
+│  SQL queries  +  summary.py  +  scripts/inspect_matches.py               │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -44,8 +44,9 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
 | `download.py` | Overture data fetch, GeoParquet processing, CH load | `overturemaps` CLI, DuckDB, Polars |
 | `ingest.py` | Parquet → parsed addresses + normalized names → CH | Polars |
 | `normalize.py` | Belgian address parser + company name normalizer | stdlib (`re`, `unicodedata`) |
-| `match.py` | Core matching engine: blocking, scoring, tiers, fallback | `rapidfuzz` |
+| `match.py` | Core matching engine: blocking, scoring, tiers, NACE tiebreaker, fallback | `rapidfuzz` |
 | `summary.py` | Post-run reporting from CH | `clickhouse-connect` |
+| `__main__.py` | Entry point for `python -m infibel_pipeline` | stdlib |
 
 ## Data Flow Detail
 
@@ -53,6 +54,7 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
 - Uses `overturemaps` CLI with pinned release (`2026-03-18.0`) for reproducibility
 - Bbox-filtered download: `3.79,50.31,4.26,50.76`
 - DuckDB + spatial extension extracts geometry (lon/lat) from GeoParquet
+- Uses parameterized queries (`read_parquet(?)`) for SQL safety
 - Caches raw and processed parquet files in `data/`
 - Loads places + addresses into ClickHouse
 - Buildings can be cached with `DOWNLOAD_BUILDINGS=1`; they are not loaded because the current matcher does not use them
@@ -71,6 +73,7 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
   - `street_score` = rapidfuzz token_sort_ratio on normalized streets (35% weight)
   - `postcode_match` = +12 points
   - `house_number_match` = +10 points
+  - `nace_boost` = +2 points when firm NACE section matches Overture category (tiebreaker; configurable via `NACE_TIEBREAKER`)
 - **Tiers**: exact → high → medium → low → address_only → no_match
 - **Fallback**: if no place match above `low`, attempt address-only match with stricter checks
 
@@ -78,11 +81,17 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
 One row per firm with:
 - `match_type`: place | address | none
 - `confidence_tier`: exact | high | medium | low | address_only | no_match
-- Score breakdown: `name_score`, `street_score`, `postcode_match`, `house_number_match`
+- Score breakdown: `name_score`, `street_score`, `postcode_match`, `house_number_match`, `nace_boost`
 - `candidate_count`: how many candidates survived filtering
 - NACE codes carried through for downstream analysis
 
-`sql/init.sql` defines the clean database schema. `match.py` also runs an idempotent schema guard before inserting results, adding the NACE output columns if an older local ClickHouse volume already has `firm_matches` without them.
+`sql/init.sql` defines the clean database schema. `match.py` also runs an idempotent schema guard before inserting results, adding the NACE output columns and `nace_boost` if an older local ClickHouse volume already has `firm_matches` without them.
+
+### 5. Inspect (`scripts/inspect_matches.py`)
+Quick CLI tool for eyeballing match quality:
+- `--tier` filters to a specific confidence tier
+- `--limit` caps rows per tier (default 10)
+- `--format table|csv` for terminal or piped output
 
 ## Schema Design (ClickHouse)
 
@@ -108,7 +117,8 @@ One row per firm with:
 
 ### Regex address parser instead of libpostal
 - **Pros**: no extra native dependencies, fast, targeted to Belgian address patterns
-- **Cons**: less robust for edge cases (e.g. unusual punctuation, non-comma-separated addresses)
+- **Handles**: comma-separated and dash-separated formats, bus/box numbers, ranges, missing country suffix, extra whitespace
+- **Cons**: less robust for edge cases (e.g. unusual punctuation, non-standard ordering)
 - **Trade-off**: acceptable for a bounded geographic area with known address conventions
 
 ### Separate tables instead of denormalized views
