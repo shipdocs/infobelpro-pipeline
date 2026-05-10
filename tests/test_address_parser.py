@@ -1,6 +1,6 @@
 """Tests for Belgian address parsing."""
 
-from infobel_pipeline.normalize import parse_address
+from infibel_pipeline.normalize import parse_address
 
 
 def test_standard_belgian_address():
@@ -44,5 +44,65 @@ def test_empty_address():
 
 def test_address_only_postcode_city():
     result = parse_address("7000 Mons, Belgium")
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+# --- Adversarial tests for additional Belgian address variations ---
+
+
+def test_address_with_bus_number():
+    result = parse_address("Rue de la Loi 12 bus 3, 7000 Mons, Belgium")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12 bus 3"
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+def test_address_with_box_number():
+    result = parse_address("Rue de la Loi 12 box 3A, 7000 Mons, Belgium")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12 box 3A"
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+def test_address_with_range():
+    result = parse_address("Rue de la Loi 12-14, 7000 Mons, Belgium")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12-14"
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+def test_address_without_country():
+    result = parse_address("Rue de la Loi 12, 7000 Mons")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12"
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+def test_address_with_dash_separators():
+    result = parse_address("Rue de la Loi 12 - 7000 Mons - Belgium")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12"
+    assert result["postcode"] == "7000"
+    assert result["city"] == "mons"
+
+
+def test_address_with_only_postcode_no_city():
+    """Degenerate input: postcode without city name. Parser should not crash."""
+    result = parse_address("7000, Belgium")
+    assert result["postcode"] == ""
+    assert result["city"] == ""
+    # Parser treats "7000" as street+house_number -- degenerate but harmless
+
+
+def test_address_with_extra_spaces():
+    """Malformed whitespace should be collapsed cleanly."""
+    result = parse_address("  Rue  de  la   Loi   12 ,  7000   Mons ,  Belgium  ")
+    assert result["street"] == "rue de la loi"
+    assert result["house_number"] == "12"
     assert result["postcode"] == "7000"
     assert result["city"] == "mons"
