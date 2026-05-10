@@ -1,0 +1,143 @@
+# Architecture — InfobelPro Matching Pipeline
+
+## Overview
+
+A self-contained, local-first pipeline that ingests Belgian company records, downloads Overture Maps open data for the Mons/Soignies area, and matches firms to Overture Places (with an Address fallback) using deterministic fuzzy scoring.
+
+## Pipeline Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           INPUT LAYER                                   │
+│  data/infobelpro_firms_mons.parquet  +  Overture Maps (S3 via CLI)      │
+└─────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         PROCESSING LAYER                                │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────────────────┐  │
+│  │  download    │    │   ingest     │    │         match            │  │
+│  │  (CLI +      │───>│  (polars)    │───>│   (rapidfuzz + rules)    │  │
+│  │   DuckDB)    │    │              │    │                          │  │
+│  └──────────────┘    └──────────────┘    └──────────────────────────┘  │
+│         │                   │                       │                   │
+│         ▼                   ▼                       ▼                   │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │                    ClickHouse (Docker)                           │   │
+│  │  infobel.firms_raw  |  overture_places  |  overture_addresses   │   │
+│  │  infobel.firm_matches (output with confidence + score breakdown) │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         OUTPUT LAYER                                    │
+│  SQL queries (curl / clickhouse-client)  +  summary.py report           │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## Module Responsibilities
+
+| Module | Purpose | Key Dependencies |
+|--------|---------|-----------------|
+| `db.py` | ClickHouse connection factory | `clickhouse-connect` |
+| `download.py` | Overture data fetch, GeoParquet processing, CH load | `overturemaps` CLI, DuckDB, Polars |
+| `ingest.py` | Parquet → parsed addresses + normalized names → CH | Polars |
+| `normalize.py` | Belgian address parser + company name normalizer | stdlib (`re`, `unicodedata`) |
+| `match.py` | Core matching engine: blocking, scoring, tiers, fallback | `rapidfuzz` |
+| `summary.py` | Post-run reporting from CH | `clickhouse-connect` |
+
+## Data Flow Detail
+
+### 1. Download (`download.py`)
+- Uses `overturemaps` CLI with pinned release (`2026-03-18.0`) for reproducibility
+- Bbox-filtered download: `3.79,50.31,4.26,50.76`
+- DuckDB + spatial extension extracts geometry (lon/lat) from GeoParquet
+- Caches raw and processed parquet files in `data/`
+- Loads places + addresses into ClickHouse
+- Buildings can be cached with `DOWNLOAD_BUILDINGS=1`; they are not loaded because the current matcher does not use them
+
+### 2. Ingest (`ingest.py`)
+- Reads `infobelpro_firms_mons.parquet`
+- Parses freeform Belgian addresses into: street, house_number, postcode, city
+- Normalizes company names (strips legal suffixes, removes accents, lowercases)
+- Inserts enriched records into `infobel.firms_raw`
+
+### 3. Match (`match.py`)
+- **Blocking**: postcode → candidate pools from `overture_places` and `overture_addresses`
+- **Filtering**: candidates must show address signal (street score ≥70 or house number match) OR exceptional name match (≥95) with postcode
+- **Scoring**:
+  - `name_score` = rapidfuzz token_sort_ratio on normalized names (50% weight)
+  - `street_score` = rapidfuzz token_sort_ratio on normalized streets (35% weight)
+  - `postcode_match` = +12 points
+  - `house_number_match` = +10 points
+- **Tiers**: exact → high → medium → low → address_only → no_match
+- **Fallback**: if no place match above `low`, attempt address-only match with stricter checks
+
+### 4. Output (`firm_matches` table)
+One row per firm with:
+- `match_type`: place | address | none
+- `confidence_tier`: exact | high | medium | low | address_only | no_match
+- Score breakdown: `name_score`, `street_score`, `postcode_match`, `house_number_match`
+- `candidate_count`: how many candidates survived filtering
+- NACE codes carried through for downstream analysis
+
+`sql/init.sql` defines the clean database schema. `match.py` also runs an idempotent schema guard before inserting results, adding the NACE output columns if an older local ClickHouse volume already has `firm_matches` without them.
+
+## Schema Design (ClickHouse)
+
+| Table | Engine | Sort Key | Rationale |
+|-------|--------|----------|-----------|
+| `firms_raw` | MergeTree | `(parsed_postcode, company_id)` | Blocking on postcode |
+| `overture_places` | MergeTree | `(postcode, id)` | Same join dimension |
+| `overture_addresses` | MergeTree | `(postcode, id)` | Same join dimension |
+| `firm_matches` | MergeTree | `(confidence_tier, postcode, company_id)` | Primary query pattern filters by tier |
+
+**Why MergeTree?**
+- Write-once, read-many analytical workload
+- Single-node local setup — no need for ReplacingMergeTree or replication
+- Easy to rebuild: truncate + re-insert without touching source tables
+
+## Design Decisions
+
+### Deterministic matching instead of embeddings/LLM
+- **Explainability**: every match has a score breakdown
+- **Cost**: zero API calls, runs entirely locally
+- **Reproducibility**: same input → same output
+- **Sufficiency**: company names and addresses are structured enough for fuzzy matching
+
+### Regex address parser instead of libpostal
+- **Pros**: no extra native dependencies, fast, targeted to Belgian address patterns
+- **Cons**: less robust for edge cases (e.g. unusual punctuation, non-comma-separated addresses)
+- **Trade-off**: acceptable for a bounded geographic area with known address conventions
+
+### Separate tables instead of denormalized views
+- Easier debugging: inspect source → inspect match → find issue
+- Source data can be re-used if match logic changes
+- No need to re-download Overture data on match algorithm iteration
+
+## Scaling Considerations
+
+| Scenario | Current | Limit |
+|----------|---------|-------|
+| Firms | ~21k | In-memory blocking index is fine up to ~500k |
+| Candidates per postcode | ~10–50 places, ~1–5k addresses | O(firms × candidates) scaling; denser postcodes = more work |
+| Overture releases | Pinned via `--release` | Change `OVERTURE_RELEASE` in `download.py` and re-run |
+| Buildings | Optional cache via `DOWNLOAD_BUILDINGS=1`, not loaded | Future work: attach building polygon/centroid data to high-confidence matches |
+
+## Failure Mode Debuggability
+
+Every `no_match` row carries:
+- `candidate_count`: how many candidates were in the postcode pool
+- `score_total`: 0 (no match)
+- Original firm data remains in `firms_raw`
+
+To debug a suspicious match:
+```sql
+SELECT f.company_name, f.address, f.parsed_street, f.parsed_house_number,
+       o.primary_name, o.address_freeform, m.name_score, m.street_score
+FROM infobel.firm_matches m
+JOIN infobel.firms_raw f ON m.company_id = f.company_id
+LEFT JOIN infobel.overture_places o ON m.matched_id = o.id
+WHERE m.company_id = '...'
+```
