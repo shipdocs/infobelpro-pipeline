@@ -1,6 +1,6 @@
 """Tests for Belgian address parsing."""
 
-from infibel_pipeline.normalize import parse_address
+from infobel_pipeline.normalize import parse_address
 
 
 def test_standard_belgian_address():
@@ -9,6 +9,7 @@ def test_standard_belgian_address():
     assert result["house_number"] == "45"
     assert result["postcode"] == "7000"
     assert result["city"] == "mons"
+    assert result["parse_quality"] == "full"
 
 
 def test_address_with_accent():
@@ -28,6 +29,7 @@ def test_address_with_no_number():
     result = parse_address("Grand'Place, 7000 Mons, Belgium")
     assert result["postcode"] == "7000"
     assert result["city"] == "mons"
+    assert result["parse_quality"] == "street_postcode"
 
 
 def test_address_with_letter_suffix():
@@ -40,6 +42,7 @@ def test_empty_address():
     result = parse_address("")
     assert result["street"] == ""
     assert result["postcode"] == ""
+    assert result["parse_quality"] == "empty"
 
 
 def test_address_only_postcode_city():

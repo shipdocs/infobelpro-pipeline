@@ -1,4 +1,4 @@
-.PHONY: run down clean test init download ingest match summary fake-data
+.PHONY: run down clean test init download ingest match summary fake-data lint typecheck fmt
 
 # Full pipeline
 run: init download ingest match summary
@@ -48,3 +48,15 @@ clean: down
 # Run tests
 test:
 	uv run pytest tests/ -v
+
+# Linting and type checking
+lint:
+	uv run ruff check src tests scripts
+	uv run ruff format --check src tests scripts
+
+typecheck:
+	uv run mypy src
+
+fmt:
+	uv run ruff format src tests scripts
+	uv run ruff check --fix src tests scripts

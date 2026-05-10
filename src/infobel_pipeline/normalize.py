@@ -3,7 +3,6 @@
 import re
 import unicodedata
 
-
 # Belgian legal form suffixes to strip from company names
 # Only actual legal entity forms — NOT organizational descriptors like "Ville de" or "CPAS"
 LEGAL_SUFFIXES = [
@@ -80,20 +79,32 @@ def normalize_name(name: str) -> str:
 #   "7000 Mons, Belgium"  (no street)
 
 _POSTCODE_CITY = re.compile(r"^(\d{4})\s+(.+)$")
-_HOUSE_NUM = re.compile(r"(\d+\s*[a-zA-Z]?(?:/\d*)?(?:\s*-\s*\d+)?)\s*$")
+_HOUSE_NUM = re.compile(
+    r"(\d+\s*[a-zA-Z]?(?:/\d*)?"
+    r"(?:\s*-\s*\d+)?"
+    r"(?:\s+(?:bus|box)\s+\d+\s*[a-zA-Z]?)?"
+    r")\s*$",
+    re.IGNORECASE,
+)
 
 
-def parse_address(address: str) -> dict:
+def parse_address(address: str) -> dict[str, str]:
     """Parse a squished Belgian address into components."""
     result = {
         "street": "",
         "house_number": "",
         "postcode": "",
         "city": "",
+        "parse_quality": "empty",
     }
 
     if not address:
         return result
+
+    # Normalize " - " used as separator to ","
+    address = re.sub(r"\s+-\s+", ", ", address)
+    # Collapse whitespace
+    address = _MULTI_SPACE.sub(" ", address.strip())
 
     # Split on comma
     parts = [p.strip() for p in address.split(",")]
@@ -103,19 +114,28 @@ def parse_address(address: str) -> dict:
         m = _POSTCODE_CITY.search(parts[0])
         if m:
             result["postcode"] = m.group(1)
-            result["city"] = m.group(2).strip()
+            result["city"] = remove_accents(m.group(2).strip().lower())
+            result["parse_quality"] = "postcode_city_only"
         return result
 
-    # Last part is country — ignore it
-    # Second to last: postcode + city
-    city_part = parts[-2].strip() if len(parts) >= 2 else ""
+    # Detect whether last part is a country name or postcode+city
+    city_part = parts[-1].strip()
     m = _POSTCODE_CITY.match(city_part)
     if m:
+        # No country suffix — last part is already postcode+city
         result["postcode"] = m.group(1)
         result["city"] = remove_accents(m.group(2).strip().lower())
+        street_parts = parts[:-1]
+    else:
+        # Last part is country — ignore it, second to last is postcode+city
+        city_part = parts[-2].strip() if len(parts) >= 2 else ""
+        m = _POSTCODE_CITY.match(city_part)
+        if m:
+            result["postcode"] = m.group(1)
+            result["city"] = remove_accents(m.group(2).strip().lower())
+        street_parts = parts[:-2] if len(parts) > 2 else [parts[0]]
 
     # Everything before city part is street + house number
-    street_parts = parts[:-2] if len(parts) > 2 else [parts[0]]
     street_raw = " ".join(street_parts).strip()
 
     # Try to extract house number from end
@@ -125,5 +145,22 @@ def parse_address(address: str) -> dict:
         street_raw = street_raw[: m.start()].strip()
 
     result["street"] = remove_accents(street_raw.lower().strip())
+    result["parse_quality"] = address_parse_quality(result)
 
     return result
+
+
+def address_parse_quality(parsed: dict[str, str]) -> str:
+    """Classify how much usable address evidence parsing produced."""
+    has_postcode = bool(parsed.get("postcode"))
+    has_street = bool(parsed.get("street"))
+    has_house_number = bool(parsed.get("house_number"))
+    if has_postcode and has_street and has_house_number:
+        return "full"
+    if has_postcode and has_street:
+        return "street_postcode"
+    if has_postcode:
+        return "postcode_only"
+    if has_street:
+        return "street_only"
+    return "failed"

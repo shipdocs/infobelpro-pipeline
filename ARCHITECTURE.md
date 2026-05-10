@@ -46,7 +46,7 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
 | `normalize.py` | Belgian address parser + company name normalizer | stdlib (`re`, `unicodedata`) |
 | `match.py` | Core matching engine: blocking, scoring, tiers, NACE tiebreaker, fallback | `rapidfuzz` |
 | `summary.py` | Post-run reporting from CH | `clickhouse-connect` |
-| `__main__.py` | Entry point for `python -m infibel_pipeline` | stdlib |
+| `__main__.py` | Entry point for `python -m infobel_pipeline` | stdlib |
 
 ## Data Flow Detail
 
@@ -56,12 +56,14 @@ A self-contained, local-first pipeline that ingests Belgian company records, dow
 - DuckDB + spatial extension extracts geometry (lon/lat) from GeoParquet
 - Uses parameterized queries (`read_parquet(?)`) for SQL safety
 - Caches raw and processed parquet files in `data/`
+- Pre-parses Overture place addresses into `parsed_street`, `parsed_house_number`, and `address_parse_quality` before loading ClickHouse
 - Loads places + addresses into ClickHouse
 - Buildings can be cached with `DOWNLOAD_BUILDINGS=1`; they are not loaded because the current matcher does not use them
 
 ### 2. Ingest (`ingest.py`)
 - Reads `infobelpro_firms_mons.parquet`
 - Parses freeform Belgian addresses into: street, house_number, postcode, city
+- Stores `address_parse_quality` so parse failures are queryable and visible in summaries
 - Normalizes company names (strips legal suffixes, removes accents, lowercases)
 - Inserts enriched records into `infobel.firms_raw`
 
@@ -83,9 +85,10 @@ One row per firm with:
 - `confidence_tier`: exact | high | medium | low | address_only | no_match
 - Score breakdown: `name_score`, `street_score`, `postcode_match`, `house_number_match`, `nace_boost`
 - `candidate_count`: how many candidates survived filtering
+- `matched_at`: when this match row was produced
 - NACE codes carried through for downstream analysis
 
-`sql/init.sql` defines the clean database schema. `match.py` also runs an idempotent schema guard before inserting results, adding the NACE output columns and `nace_boost` if an older local ClickHouse volume already has `firm_matches` without them.
+`sql/init.sql` defines the clean database schema. Pipeline stages also run idempotent schema guards before inserting into tables that gained fields during iteration.
 
 ### 5. Inspect (`scripts/inspect_matches.py`)
 Quick CLI tool for eyeballing match quality:
@@ -130,10 +133,24 @@ Quick CLI tool for eyeballing match quality:
 
 | Scenario | Current | Limit |
 |----------|---------|-------|
-| Firms | ~21k | In-memory blocking index is fine up to ~500k |
+| Firms | ~21k assignment target | Python memory model is acceptable for the take-home slice; use chunked/SQL candidate generation before scaling materially |
 | Candidates per postcode | ~10–50 places, ~1–5k addresses | O(firms × candidates) scaling; denser postcodes = more work |
 | Overture releases | Pinned via `--release` | Change `OVERTURE_RELEASE` in `download.py` and re-run |
 | Buildings | Optional cache via `DOWNLOAD_BUILDINGS=1`, not loaded | Future work: attach building polygon/centroid data to high-confidence matches |
+
+The current matcher deliberately keeps candidate scoring in Python for explainability and speed of iteration on the bounded take-home extract. For Belgian-scale data, candidate generation should move into ClickHouse or DuckDB first: produce a blocked candidate table by postcode/street/house-number evidence, then score in chunks or use Splink for broader entity-resolution passes.
+
+## Review Hardening
+
+After a review pass, the highest-value prototype issues were addressed without changing the basic pipeline shape:
+
+- Overture place addresses are parsed once during download normalization instead of inside the match hot loop.
+- Firm and place address parsing now emits `address_parse_quality`, making parser failures visible in summaries and ad hoc SQL.
+- Address-only fallback thresholds now live in `MatchConfig`.
+- `firm_matches` includes `matched_at` for rerun/debug context.
+- The package entrypoint default path and match-inspection ClickHouse configuration were corrected.
+
+The main deliberate remaining gap is the memory model: this repository is still optimized for a bounded take-home extract, not national-scale production matching.
 
 ## Failure Mode Debuggability
 
@@ -145,7 +162,9 @@ Every `no_match` row carries:
 To debug a suspicious match:
 ```sql
 SELECT f.company_name, f.address, f.parsed_street, f.parsed_house_number,
-       o.primary_name, o.address_freeform, m.name_score, m.street_score
+       f.address_parse_quality, o.primary_name, o.address_freeform,
+       o.parsed_street, o.parsed_house_number,
+       m.name_score, m.street_score, m.matched_at
 FROM infobel.firm_matches m
 JOIN infobel.firms_raw f ON m.company_id = f.company_id
 LEFT JOIN infobel.overture_places o ON m.matched_id = o.id

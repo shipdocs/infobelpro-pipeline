@@ -1,5 +1,6 @@
-"""Tests for name normalization."""
+"""Tests for name and street normalization."""
 
+from infobel_pipeline.match import normalize_street
 from infobel_pipeline.normalize import normalize_name
 
 
@@ -39,3 +40,29 @@ def test_preserves_organizational_descriptors():
     assert "ville" in normalize_name("Ville de Mons")
     assert "cpas" in normalize_name("CPAS de Mons")
     assert "commune" in normalize_name("Commune de Soignies")
+
+
+# ---------------------------------------------------------------------------
+# normalize_street tests (from infobel_pipeline.match)
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_street_basic():
+    assert normalize_street("Rue de Nimy") == "rue de nimy"
+
+
+def test_normalize_street_with_accents():
+    assert normalize_street("Chaussée de Binche") == "chaussee de binche"
+
+
+def test_normalize_street_none():
+    assert normalize_street(None) == ""
+
+
+def test_normalize_street_empty():
+    assert normalize_street("") == ""
+
+
+def test_normalize_street_whitespace():
+    """Leading/trailing whitespace is stripped; internal spacing is preserved as-is."""
+    assert normalize_street("  Rue  de  Nimy  ") == "rue  de  nimy"

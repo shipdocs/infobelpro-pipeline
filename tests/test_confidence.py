@@ -12,8 +12,8 @@ All tiers above "no_match" require postcode_match=True.
 The "exact" tier additionally requires housenum_match=True.
 """
 
-from infibel_pipeline.match import assign_tier, find_best_address_match, find_best_place_match
-
+from infobel_pipeline.config import MatchConfig
+from infobel_pipeline.match import assign_tier, find_best_address_match, find_best_place_match
 
 # ---------------------------------------------------------------------------
 # Boundary tests: at threshold and one point below each threshold
@@ -140,6 +140,8 @@ def place(overrides=None):
         "normalized_name": "garage central",
         "normalized_street": "rue de nimy 12",
         "address_freeform": "Rue de Nimy 12",
+        "parsed_street": "rue de nimy",
+        "parsed_house_number": "12",
         "postcode": "7000",
         "locality": "Mons",
         "lon": 4.0,
@@ -166,11 +168,15 @@ def test_place_match_requires_address_signal_not_just_postcode_and_name():
     match = find_best_place_match(
         firm(),
         [
-            place({
-                "id": "wrong-street",
-                "address_freeform": "Rue des Fripiers 12, 7000 Mons, Belgium",
-                "normalized_street": "rue des fripiers 12",
-            })
+            place(
+                {
+                    "id": "wrong-street",
+                    "address_freeform": "Rue des Fripiers 12, 7000 Mons, Belgium",
+                    "normalized_street": "rue des fripiers 12",
+                    "parsed_street": "rue des fripiers",
+                    "parsed_house_number": "12",
+                }
+            )
         ],
     )
 
@@ -186,15 +192,35 @@ def test_place_match_uses_house_number_for_exact_confidence():
     assert match["candidate_count"] == 1
 
 
+def test_place_match_uses_preparsed_place_address_fields():
+    match = find_best_place_match(
+        firm(),
+        [
+            place(
+                {
+                    "address_freeform": "Unparseable display text",
+                    "normalized_street": "unparseable display text",
+                    "parsed_street": "rue de nimy",
+                    "parsed_house_number": "12",
+                }
+            )
+        ],
+    )
+
+    assert match["confidence_tier"] == "exact"
+
+
 def test_address_fallback_rejects_weak_street_match_without_house_number():
     match = find_best_address_match(
         firm(),
         [
-            address({
-                "id": "weak",
-                "street": "Rue des Fripiers",
-                "house_number": "99",
-            })
+            address(
+                {
+                    "id": "weak",
+                    "street": "Rue des Fripiers",
+                    "house_number": "99",
+                }
+            )
         ],
     )
 
@@ -205,10 +231,12 @@ def test_address_fallback_rejects_same_street_with_wrong_house_number():
     match = find_best_address_match(
         firm(),
         [
-            address({
-                "id": "wrong-house",
-                "house_number": "99",
-            })
+            address(
+                {
+                    "id": "wrong-house",
+                    "house_number": "99",
+                }
+            )
         ],
     )
 
@@ -221,3 +249,14 @@ def test_address_fallback_accepts_street_and_house_number_match():
     assert match["address"]["id"] == "addr-1"
     assert match["house_number_match"] is True
     assert match["candidate_count"] == 1
+
+
+def test_address_fallback_thresholds_are_configurable():
+    strict = MatchConfig(address_min_street_with_housenum=100)
+    match = find_best_address_match(
+        firm({"parsed_street": "rue nimy"}),
+        [address({"street": "Rue de Nimy"})],
+        config=strict,
+    )
+
+    assert match is None

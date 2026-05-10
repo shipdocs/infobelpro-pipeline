@@ -38,7 +38,7 @@ The current matcher does not load or use buildings.
 You can also run the full pipeline directly:
 
 ```bash
-uv run python -m infibel_pipeline
+uv run python -m infobel_pipeline
 ```
 
 Or inspect match results after a run:
@@ -77,15 +77,22 @@ The latest local verification used synthetic test data with fake company names a
 | Place matches | 14 |
 | Address-only matches | 46 |
 | No match | 145 |
-| Tests | 48 passed |
+| Tests | 82 passed |
 
 Because the sample company names are synthetic, most names do not exist in Overture. The matcher is intentionally conservative, so many fake records become `no_match` instead of weak false positives.
 
 ## Time Spent
 
-Approximate time spent so far: **2.25 to 2.5 hours**.
+Approximate time spent so far: **3.5 to 4 hours total**.
 
-This is an estimate, not a time tracker export. I reconstructed it from local filesystem/git timestamps and the remembered work session length:
+This is an estimate, not a time tracker export. It is split into the original build and a later review-hardening pass:
+
+| Phase | Approximate time | Scope |
+|-------|------------------|-------|
+| Original implementation | 2.25 to 2.5 hours | Docker/ClickHouse setup, schema, Overture download, ingestion, matching, summary, initial tests/docs |
+| Review-hardening pass | 1.25 to 1.5 hours | Fixed CLI typo, pre-parsed Overture place addresses, added parse-quality metadata, made address fallback configurable, added `matched_at`, expanded tests/docs |
+
+The original implementation estimate was reconstructed from local filesystem/git timestamps and the remembered work session length:
 
 | Evidence | Approximate window |
 |----------|--------------------|
@@ -93,8 +100,9 @@ This is an estimate, not a time tracker export. I reconstructed it from local fi
 | Overture download, processing, matching, cleanup commits | 2026-05-10 03:30–04:20 CEST |
 | Follow-up matching refinements and README updates | 2026-05-10 04:42–04:47 CEST |
 | Documentation/schema consistency pass | 2026-05-10 04:47–05:00 CEST |
+| Post-review hardening pass | 2026-05-10, later session | Focused fixes from code review feedback, additional tests, README/architecture updates |
 
-Those timestamps show a little over 2 hours of concrete local activity. The wider **2.25 to 2.5 hour** estimate includes brief planning/review time that is not captured precisely in git or file modification times.
+Those timestamps show a little over 2 hours of concrete original-build activity. The wider original **2.25 to 2.5 hour** estimate includes brief planning/review time that is not captured precisely in git or file modification times. The additional hardening pass is listed separately because it happened after external review comments, not as part of the first take-home sprint.
 
 ## Architecture
 
@@ -153,28 +161,31 @@ NACE codes are now used as an optional tiebreaker. When two candidates score sim
    - Pattern: `Street Number, Postcode City, Belgium`
    - Handles accents, slash numbers (25/1), letter suffixes (12A), bus/box numbers, ranges (12-14)
    - Tolerates missing country suffix, dash separators, extra whitespace
+   - Emits `address_parse_quality` (`full`, `street_postcode`, `postcode_only`, `failed`, etc.) so parse failures are visible in summaries instead of silently disappearing into `no_match`
    - Not universal, but robust for this dataset
-2. **Name Normalization**: strip legal suffixes (SA, SPRL, BV, ASBL, etc.), lowercase, remove accents
-3. **Candidate Generation**: block on postcode, then require street or house-number evidence before a place candidate can win
-4. **Scoring**:
+2. **Overture Place Preparation**: place addresses are parsed once during download/normalization and stored as `parsed_street` + `parsed_house_number`, avoiding repeated parsing inside the matching loop
+3. **Name Normalization**: strip legal suffixes (SA, SPRL, BV, ASBL, etc.), lowercase, remove accents
+4. **Candidate Generation**: block on postcode, then require street or house-number evidence before a place candidate can win
+5. **Scoring**:
    - `name_score` = rapidfuzz token_sort_ratio on normalized names (50% weight)
    - `street_score` = rapidfuzz token_sort_ratio on normalized streets (35% weight)
    - postcode exact match: +12 points
    - house number exact match: +10 points
    - NACE category match: +2 points (tiebreaker only; configurable)
-5. **Confidence Tiers**:
+6. **Confidence Tiers**:
    - `exact`: name ≥ 98, street ≥ 95, postcode + housenum exact
    - `high`: name ≥ 90, street ≥ 85, postcode exact
    - `medium`: name ≥ 75, street ≥ 75, postcode exact
    - `low`: name ≥ 65, street ≥ 70, postcode exact
    - `address_only`: no place match, but an Overture address point was found on the same postcode/street; if the firm has a house number, the address point must have the same house number
    - `no_match`: nothing found
-6. **Fallback**: if no place match above `low`, try matching to Overture address points with stricter address checks
+7. **Fallback**: if no place match above `low`, try matching to Overture address points with stricter address checks. These thresholds are in `MatchConfig`, not hard-coded in the fallback function.
 
 ### Trade-offs
 - **Recall vs Precision**: I chose precision. Conservative thresholds mean fewer false positives.
 - **Address parser vs libpostal**: libpostal would be more robust but harder to install reproducibly. A targeted regex parser works for Belgian addresses in the standard `Street Number, Postcode City, Belgium` format. It will fail on addresses without commas or with non-standard ordering.
 - **NACE codes**: used as an optional tiebreaker (+2 boost on category match). Tiers unaffected. Can be disabled via `NACE_TIEBREAKER = False`.
+- **Current matching engine**: for this take-home slice, matching still runs in Python over postcode-blocked candidate lists. That is acceptable for ~21k firms and the Mons/Soignies extract, but the next production step is SQL/DuckDB candidate generation plus chunked matching rather than loading all Belgian-scale data into memory.
 
 ## Running Tests
 
@@ -184,21 +195,36 @@ make test
 uv run pytest tests/ -v
 ```
 
-3 test suites:
+Linting and type checking:
+
+```bash
+make lint      # ruff check + format check
+make typecheck # mypy
+make fmt       # auto-format and fix
+```
+
+8 test suites:
 - `test_normalize.py`: name normalization (legal suffixes, accents, punctuation)
 - `test_address_parser.py`: Belgian address parsing (standard, accents, slash numbers, bus/box, ranges, missing country, edge cases)
-- `test_confidence.py`: 22 boundary tests for every tier threshold + 5 integration tests for match selection
+- `test_confidence.py`: boundary tests for every tier threshold, pre-parsed place address use, address fallback threshold config, and match selection
+- `test_house_number.py`: house number normalization and matching
+- `test_scoring.py`: weighted score formula
+- `test_download.py`: Overture normalization/pre-parsing behavior
+- `test_cli.py`: command-line defaults
+- `test_integration.py`: mocked ClickHouse match-to-insert path
 
 ## What I Would Do With More Time
 
 ### +4 hours
 - Tune matching thresholds based on a manual sample review of the real data
+- Move candidate generation into DuckDB/ClickHouse for a blocked candidate table, while keeping Python scoring for explainability
 - Load buildings data into ClickHouse and experiment with polygon/centroid matching
 - Expand NACE keyword mapping with more sector coverage
 
 ### +1 week
 - Replace regex parser with libpostal for production robustness
 - Add embedding-based matching as a second pass for no_match firms
+- Add typed row models (`TypedDict` or dataclasses) for firms, places, addresses, and match results
 - Build a simple review UI for low/medium confidence matches
 - Add Splink for more sophisticated entity resolution
 
@@ -212,11 +238,13 @@ uv run pytest tests/ -v
 
 **New Overture release**: pin the release version in `download.py`. To update, change `OVERTURE_RELEASE` and re-run. The cached parquet files in `data/` should be deleted first.
 
-**Larger data files**: pipeline processes in batches. For 2x data, expect ~2x runtime. Address matching is O(firms × candidates_per_postcode), so runtime scales with postcode density.
+**Environment variables**: `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, and `CLICKHOUSE_DB` can override the default connection settings.
 
-**Debugging wrong matches**: every row in `firm_matches` has `name_score`, `street_score`, `postcode_match`, `house_number_match`, and `candidate_count`. Join back to `firms_raw` and `overture_places` to see the source records.
+**Larger data files**: downloads and address inserts are batched/cached, but the matcher still scores postcode-blocked candidates in Python memory. That is acceptable for the assignment-sized Mons/Soignies extract, but Belgian-scale matching should first materialize a blocked candidate table in DuckDB or ClickHouse and then score candidates in chunks.
 
-**Schema iteration**: `sql/init.sql` defines the clean-clone schema. The matching step also applies an idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` for the NACE output fields so an existing local ClickHouse volume can continue to run after this schema addition.
+**Debugging wrong matches**: every row in `firm_matches` has `name_score`, `street_score`, `postcode_match`, `house_number_match`, `candidate_count`, and `matched_at`. Join back to `firms_raw` and `overture_places` to see source records, parsed address fields, and parse-quality flags.
+
+**Schema iteration**: `sql/init.sql` defines the clean-clone schema. The ingest/download/matching steps apply idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` guards for fields added during iteration so an existing local ClickHouse volume can continue to run.
 
 ## Tech Stack
 

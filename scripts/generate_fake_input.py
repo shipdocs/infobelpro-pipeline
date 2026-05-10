@@ -12,7 +12,6 @@ from pathlib import Path
 
 import polars as pl
 
-
 DEFAULT_OUTPUT = Path("data/infobelpro_firms_mons.parquet")
 
 
@@ -36,11 +35,11 @@ STREETS = [
 
 # Explicit edge-case addresses injected at the end of the dataset
 EDGE_CASE_ADDRESSES = [
-    ("Rue de Nimy 12A", "7000 Mons, Belgium"),          # letter suffix
-    ("Grand'Place 5/2", "7000 Mons, Belgium"),           # slash number
-    ("Chaussee de Binche", "7000 Mons, Belgium"),        # no house number
+    ("Rue de Nimy 12A", "7000 Mons, Belgium"),  # letter suffix
+    ("Grand'Place 5/2", "7000 Mons, Belgium"),  # slash number
+    ("Chaussee de Binche", "7000 Mons, Belgium"),  # no house number
     ("Rue de la Liberation 100B", "7030 Saint-Symphorien, Belgium"),  # letter + high number
-    ("Rue Ferrer 3/1", "7060 Soignies, Belgium"),        # slash
+    ("Rue Ferrer 3/1", "7060 Soignies, Belgium"),  # slash
 ]
 
 NACE = [

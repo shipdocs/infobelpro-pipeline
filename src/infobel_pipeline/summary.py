@@ -1,98 +1,120 @@
 """Print summary of matching results."""
 
-from infobel_pipeline.db import get_client
+import logging
+
+from infobel_pipeline.db import get_client, table_name
+
+logger = logging.getLogger(__name__)
 
 
-def run():
+def _run() -> None:
     client = get_client()
+    firms_raw = table_name("firms_raw")
+    firm_matches = table_name("firm_matches")
+    overture_places = table_name("overture_places")
 
-    print("=" * 60)
-    print("MATCHING SUMMARY")
-    print("=" * 60)
+    logger.info("=" * 60)
+    logger.info("MATCHING SUMMARY")
+    logger.info("=" * 60)
 
-    total = client.command("SELECT count() FROM infobel.firm_matches")
-    print(f"\nTotal firms: {total}")
+    total = client.command(f"SELECT count() FROM {firm_matches}")
+    logger.info("\nTotal firms: %d", total)
 
-    print("\n--- Confidence Distribution ---")
+    logger.info("\n--- Confidence Distribution ---")
     result = client.query(
         "SELECT confidence_tier, count() as cnt, "
-        "round(count() * 100.0 / (SELECT count() FROM infobel.firm_matches), 1) as pct "
-        "FROM infobel.firm_matches "
+        f"round(count() * 100.0 / (SELECT count() FROM {firm_matches}), 1) as pct "
+        f"FROM {firm_matches} "
         "GROUP BY confidence_tier "
         "ORDER BY cnt DESC"
     )
     for row in result.result_rows:
-        print(f"  {row[0]:20s}: {row[1]:6d} ({row[2]:5.1f}%)")
+        logger.info("  %-20s: %6d (%5.1f%%)", row[0], row[1], row[2])
 
-    print("\n--- Match Type ---")
+    logger.info("\n--- Match Type ---")
     result = client.query(
         "SELECT match_type, count() as cnt "
-        "FROM infobel.firm_matches GROUP BY match_type ORDER BY cnt DESC"
+        f"FROM {firm_matches} GROUP BY match_type ORDER BY cnt DESC"
     )
     for row in result.result_rows:
-        print(f"  {row[0]:20s}: {row[1]:6d}")
+        logger.info("  %-20s: %6d", row[0], row[1])
 
-    print("\n--- Score Statistics (for matched firms) ---")
+    logger.info("\n--- Score Statistics (for matched firms) ---")
     result = client.query(
         "SELECT "
         "  round(avg(name_score), 1) as avg_name, "
         "  round(avg(street_score), 1) as avg_street, "
         "  round(avg(score_total), 1) as avg_total, "
         "  round(avg(candidate_count), 1) as avg_candidates "
-        "FROM infobel.firm_matches "
+        f"FROM {firm_matches} "
         "WHERE confidence_tier != 'no_match'"
     )
     row = result.result_rows[0]
-    print(f"  Avg name score:     {row[0]}")
-    print(f"  Avg street score:   {row[1]}")
-    print(f"  Avg total score:    {row[2]}")
-    print(f"  Avg candidates:     {row[3]}")
+    logger.info("  Avg name score:     %s", row[0])
+    logger.info("  Avg street score:   %s", row[1])
+    logger.info("  Avg total score:    %s", row[2])
+    logger.info("  Avg candidates:     %s", row[3])
 
-    print("\n--- Address Parse Quality ---")
-    no_pc = client.command(
-        "SELECT count() FROM infobel.firms_raw WHERE parsed_postcode = ''"
+    logger.info("\n--- Address Parse Quality ---")
+    no_pc = client.command(f"SELECT count() FROM {firms_raw} WHERE parsed_postcode = ''")
+    no_street = client.command(f"SELECT count() FROM {firms_raw} WHERE parsed_street = ''")
+    logger.info("  Missing postcode: %d/%d", no_pc, total)
+    logger.info("  Missing street:   %d/%d", no_street, total)
+    result = client.query(
+        "SELECT address_parse_quality, count() as cnt "
+        f"FROM {firms_raw} GROUP BY address_parse_quality ORDER BY cnt DESC"
     )
-    no_street = client.command(
-        "SELECT count() FROM infobel.firms_raw WHERE parsed_street = ''"
-    )
-    print(f"  Missing postcode: {no_pc}/{total}")
-    print(f"  Missing street:   {no_street}/{total}")
+    for row in result.result_rows:
+        logger.info("  %-20s: %6d", row[0] or "(unset)", row[1])
 
-    print("\n--- Sample High Confidence Matches ---")
+    logger.info("\n--- Sample High Confidence Matches ---")
     result = client.query(
         "SELECT f.company_id, f.company_name, o.primary_name, "
         "m.confidence_tier, m.name_score, m.street_score "
-        "FROM infobel.firm_matches m "
-        "JOIN infobel.firms_raw f ON m.company_id = f.company_id "
-        "LEFT JOIN infobel.overture_places o ON m.matched_id = o.id "
+        f"FROM {firm_matches} m "
+        f"JOIN {firms_raw} f ON m.company_id = f.company_id "
+        f"LEFT JOIN {overture_places} o ON m.matched_id = o.id "
         "WHERE m.confidence_tier IN ('exact', 'high') "
         "LIMIT 5"
     )
     for row in result.result_rows:
-        print(f"  {row[1][:40]:40s} → {str(row[2])[:40]:40s} [{row[3]}]")
+        logger.info(
+            "  %-40s → %-40s [%s]",
+            row[1][:40],
+            str(row[2])[:40],
+            row[3],
+        )
 
-    print("\n--- Sample No-Match Firms ---")
+    logger.info("\n--- Sample No-Match Firms ---")
     result = client.query(
         "SELECT company_name, address "
-        "FROM infobel.firms_raw "
+        f"FROM {firms_raw} "
         "WHERE company_id IN ("
-        "  SELECT company_id FROM infobel.firm_matches WHERE confidence_tier = 'no_match'"
+        f"  SELECT company_id FROM {firm_matches} WHERE confidence_tier = 'no_match'"
         ") LIMIT 5"
     )
     for row in result.result_rows:
-        print(f"  {row[0][:50]:50s} | {row[1][:50]}")
+        logger.info("  %-50s | %s", row[0][:50], row[1][:50])
 
-    print("\n--- NACE Breakdown (No-Match Firms) ---")
+    logger.info("\n--- NACE Breakdown (No-Match Firms) ---")
     result = client.query(
         "SELECT nace_primary_label, count() as cnt "
-        "FROM infobel.firm_matches "
+        f"FROM {firm_matches} "
         "WHERE confidence_tier = 'no_match' AND nace_primary_label != '' "
         "GROUP BY nace_primary_label ORDER BY cnt DESC LIMIT 5"
     )
     for row in result.result_rows:
-        print(f"  {row[0][:45]:45s}: {row[1]:4d}")
+        logger.info("  %-45s: %4d", row[0][:45], row[1])
 
-    print("\n" + "=" * 60)
+    logger.info("\n" + "=" * 60)
+
+
+def run() -> None:
+    try:
+        _run()
+    except Exception:
+        logger.exception("Summary stage failed")
+        raise
 
 
 if __name__ == "__main__":

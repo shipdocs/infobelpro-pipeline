@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS infobel.firms_raw
     parsed_house_number String DEFAULT '',
     parsed_postcode     String DEFAULT '',
     parsed_city         String DEFAULT '',
+    address_parse_quality LowCardinality(String) DEFAULT '',
     normalized_name     String DEFAULT '',
     normalized_trade    String DEFAULT ''
 )
@@ -44,7 +45,10 @@ CREATE TABLE IF NOT EXISTS infobel.overture_places
     lat               Float64,
     -- Normalized for matching
     normalized_name   String DEFAULT '',
-    normalized_street String DEFAULT ''
+    normalized_street String DEFAULT '',
+    parsed_street String DEFAULT '',
+    parsed_house_number String DEFAULT '',
+    address_parse_quality LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree()
 ORDER BY (postcode, id)
@@ -83,7 +87,8 @@ CREATE TABLE IF NOT EXISTS infobel.firm_matches
     postcode_match      UInt8 DEFAULT 0,
     house_number_match  UInt8 DEFAULT 0,
     nace_boost          Float64 DEFAULT 0,
-    candidate_count     UInt32 DEFAULT 0
+    candidate_count     UInt32 DEFAULT 0,
+    matched_at          DateTime DEFAULT now()
 )
 ENGINE = MergeTree()
 ORDER BY (confidence_tier, postcode, company_id)
